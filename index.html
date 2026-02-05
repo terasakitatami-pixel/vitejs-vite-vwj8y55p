@@ -1,0 +1,652 @@
+import React, { useEffect, useMemo, useState } from "react";
+
+/**
+ * 内野手チェック（最小コピペ版）
+ * - 依存なし（Reactのみ）
+ * - 日別チェック（A/B/C/D/P + メモ）
+ * - 週サマリー共有（コピー/共有）
+ * - 月間カレンダー（A〜P表示）
+ * - 端末内保存（localStorage）
+ */
+
+const STORAGE_KEY = "infield_check_min_v1";
+const PIN_KEY = "infield_check_min_pin_v1";
+
+// ---------- utils ----------
+const pad2 = (n) => String(n).padStart(2, "0");
+
+const toKey = (d = new Date()) =>
+  `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+const toDate = (key) => {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+
+const fmtJP = (key) => {
+  const [y, m, d] = key.split("-");
+  return `${y}/${m}/${d}`;
+};
+
+const startOfWeek = (key) => {
+  const d = toDate(key);
+  const dow = d.getDay(); // 0 Sun..6 Sat
+  const diff = (dow === 0 ? -6 : 1) - dow; // Monday start
+  const monday = new Date(d);
+  monday.setDate(d.getDate() + diff);
+  return toKey(monday);
+};
+
+const addDays = (key, n) => {
+  const d = toDate(key);
+  d.setDate(d.getDate() + n);
+  return toKey(d);
+};
+
+const weekRange = (key) => {
+  const s = startOfWeek(key);
+  return { start: s, end: addDays(s, 6) };
+};
+
+const monthLabel = (y, m) => `${y}年${m + 1}月`;
+
+const monthMatrix = (y, m) => {
+  const first = new Date(y, m, 1);
+  const last = new Date(y, m + 1, 0);
+
+  // Monday start
+  const start = new Date(first);
+  const dow = start.getDay();
+  const offset = dow === 0 ? 6 : dow - 1; // Mon=0..Sun=6
+  start.setDate(first.getDate() - offset);
+
+  const weeks = [];
+  let cur = new Date(start);
+  while (true) {
+    const week = [];
+    for (let i = 0; i < 7; i++) {
+      const key = toKey(cur);
+      week.push({ key, inMonth: cur.getMonth() === m });
+      cur.setDate(cur.getDate() + 1);
+    }
+    weeks.push(week);
+
+    const curBack = new Date(cur);
+    curBack.setDate(curBack.getDate() - 1);
+    if (curBack > last && curBack.getDay() === 0) break;
+    if (weeks.length > 6) break;
+  }
+  return weeks;
+};
+
+const loadAll = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : { days: {} };
+  } catch {
+    return { days: {} };
+  }
+};
+
+const saveAll = (data) => localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+
+const getPin = () => localStorage.getItem(PIN_KEY) || "";
+const setPin = (pin) => localStorage.setItem(PIN_KEY, pin);
+
+const DEFAULT_DAY = {
+  training: { A: false, B: false, C: false, D: false, P: false },
+  memo: "",
+};
+
+const cloneDay = () => JSON.parse(JSON.stringify(DEFAULT_DAY));
+
+const TRAINING = [
+  {
+    key: "A",
+    title: "DAY A：下半身（股関節）",
+    items: ["スクワット×15（ゆっくり）", "ランジ×10（左右）", "サイドランジ×10（左右）", "ブリッジ×15"],
+  },
+  {
+    key: "B",
+    title: "DAY B：体幹（姿勢）",
+    items: ["プランク30秒", "サイドプランク20秒（左右）", "デッドバグ×10", "バードドッグ×10"],
+  },
+  {
+    key: "C",
+    title: "DAY C：スピード（1歩目）",
+    items: ["クイックフィート30秒", "前後ダッシュ×5", "横シャッフル×5", "反応ダッシュ×5"],
+  },
+  {
+    key: "D",
+    title: "DAY D：回復（柔らかさ）",
+    items: ["90/90モビリティ", "ディープスクワット揺らし", "軽いストレッチ（股関節/胸椎/足首）"],
+  },
+  {
+    key: "P",
+    title: "パワー（週2）",
+    items: ["ジャンプスクワット×8（3セット）", "立ち幅跳び×5（3セット）", "サイドジャンプ×10（3セット）", "回旋×10（左右）"],
+  },
+];
+
+function HeaderArt() {
+  return (
+    <div style={styles.header}>
+      <svg viewBox="0 0 900 180" style={{ width: "100%", height: 110 }}>
+        <defs>
+          <linearGradient id="g" x1="0" x2="1" y1="0" y2="0">
+            <stop offset="0" stopColor="currentColor" stopOpacity="0.08" />
+            <stop offset="1" stopColor="currentColor" stopOpacity="0.03" />
+          </linearGradient>
+        </defs>
+        <rect x="0" y="0" width="900" height="180" fill="url(#g)" />
+        <path d="M450 40 L600 90 L450 140 L300 90 Z" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="6" />
+        <circle cx="450" cy="90" r="10" fill="currentColor" opacity="0.22" />
+        <circle cx="120" cy="90" r="42" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="6" />
+        <path d="M95 68 C115 80,115 100,95 112" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="5" />
+        <path d="M145 68 C125 80,125 100,145 112" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="5" />
+        <path d="M720 70 H850" stroke="currentColor" strokeOpacity="0.18" strokeWidth="8" strokeLinecap="round" />
+        <path d="M690 95 H850" stroke="currentColor" strokeOpacity="0.12" strokeWidth="8" strokeLinecap="round" />
+        <path d="M740 120 H850" stroke="currentColor" strokeOpacity="0.08" strokeWidth="8" strokeLinecap="round" />
+      </svg>
+      <div style={styles.headerText}>
+        <div style={{ fontWeight: 800, fontSize: 18 }}>内野手チェック</div>
+        <div style={{ opacity: 0.75, fontSize: 12 }}>柔らかく 強く 速く｜週と月で見える化</div>
+        <div style={{ opacity: 0.65, fontSize: 11, marginTop: 4 }}>
+          A=下半身 / B=体幹 / C=スピード / D=回復 / P=パワー
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Pill({ on, label }) {
+  return (
+    <span
+      style={{
+        ...styles.pill,
+        background: on ? "#111827" : "#e5e7eb",
+        color: on ? "white" : "#111827",
+      }}
+    >
+      {label}
+    </span>
+  );
+}
+
+function DayPills({ day }) {
+  const t = day?.training || {};
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      <Pill on={!!t.A} label="A" />
+      <Pill on={!!t.B} label="B" />
+      <Pill on={!!t.C} label="C" />
+      <Pill on={!!t.D} label="D" />
+      <Pill on={!!t.P} label="P" />
+    </div>
+  );
+}
+
+export default function App() {
+  const [data, setData] = useState({ days: {} });
+  const [selected, setSelected] = useState(toKey());
+  const [tab, setTab] = useState("player"); // player | parent | month
+
+  // lock / pin
+  const [locked, setLocked] = useState(true);
+  const [pinInput, setPinInput] = useState("");
+  const [pinSet, setPinSet] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  // month cursor
+  const [monthCursor, setMonthCursor] = useState(() => {
+    const d = new Date();
+    return { y: d.getFullYear(), m: d.getMonth() };
+  });
+
+  useEffect(() => {
+    setData(loadAll());
+  }, []);
+
+  const day = useMemo(() => data.days[selected] || cloneDay(), [data.days, selected]);
+  const pinStored = useMemo(() => getPin(), []);
+
+  const saveDay = (nextDay) => {
+    const next = { ...data, days: { ...(data.days || {}), [selected]: nextDay } };
+    setData(next);
+    saveAll(next);
+  };
+
+  const toggle = (k) => {
+    if (locked) return;
+    saveDay({ ...day, training: { ...day.training, [k]: !day.training[k] } });
+  };
+
+  const resetDay = () => {
+    if (locked) return;
+    const next = { ...data, days: { ...(data.days || {}), [selected]: cloneDay() } };
+    setData(next);
+    saveAll(next);
+  };
+
+  const { start: wStart, end: wEnd } = useMemo(() => weekRange(selected), [selected]);
+  const weekDays = useMemo(() => {
+    const arr = [];
+    for (let i = 0; i < 7; i++) {
+      const k = addDays(wStart, i);
+      arr.push({ key: k, day: data.days[k] || null });
+    }
+    return arr;
+  }, [wStart, data.days]);
+
+  const counts = useMemo(() => {
+    const c = { A: 0, B: 0, C: 0, D: 0, P: 0 };
+    for (const it of weekDays) {
+      const t = it.day?.training;
+      if (!t) continue;
+      if (t.A) c.A++;
+      if (t.B) c.B++;
+      if (t.C) c.C++;
+      if (t.D) c.D++;
+      if (t.P) c.P++;
+    }
+    return c;
+  }, [weekDays]);
+
+  const weeklyText = useMemo(() => {
+    const lines = [];
+    lines.push(`⚾ 内野手トレ共有（週：${fmtJP(wStart)}〜${fmtJP(wEnd)}）`);
+    lines.push(`回数：A${counts.A} / B${counts.B} / C${counts.C} / D${counts.D} / P${counts.P}`);
+    lines.push("");
+    lines.push("【今週の日別】");
+    for (const it of weekDays) {
+      const t = it.day?.training || {};
+      const tag = `${t.A ? "A" : "-"}${t.B ? "B" : "-"}${t.C ? "C" : "-"}${t.D ? "D" : "-"}${t.P ? "P" : "-"}`;
+      const memo = (it.day?.memo || "").trim();
+      lines.push(`${fmtJP(it.key)}：${tag}${memo ? ` / ${memo}` : ""}`);
+    }
+    return lines.join("\n");
+  }, [wStart, wEnd, counts, weekDays]);
+
+  const shareWeekly = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "内野手トレ共有", text: weeklyText });
+        return;
+      }
+    } catch {}
+    try {
+      await navigator.clipboard.writeText(weeklyText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // fallback
+      const ta = document.createElement("textarea");
+      ta.value = weeklyText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    }
+  };
+
+  const tryUnlock = () => {
+    const p = getPin();
+    if (!p) {
+      setLocked(false);
+      return;
+    }
+    if (pinInput === p) {
+      setLocked(false);
+      setPinInput("");
+    }
+  };
+
+  const applyPin = () => {
+    const p = String(pinSet).trim();
+    if (!/^[0-9]{4}$/.test(p)) return;
+    setPin(p);
+    setPinSet("");
+    alert("PINを設定しました（4桁）");
+  };
+
+  // Month view
+  const monthWeeks = useMemo(() => monthMatrix(monthCursor.y, monthCursor.m), [monthCursor]);
+  const shiftMonth = (dir) => {
+    const y = monthCursor.y;
+    const m = monthCursor.m + dir;
+    if (m < 0) setMonthCursor({ y: y - 1, m: 11 });
+    else if (m > 11) setMonthCursor({ y: y + 1, m: 0 });
+    else setMonthCursor({ y, m });
+  };
+
+  return (
+    <div style={styles.page}>
+      <div style={styles.wrap}>
+        <HeaderArt />
+
+        <div style={styles.topRow}>
+          <div style={{ fontSize: 12, opacity: 0.75 }}>
+            共有モード：保護者は「週/日別/カレンダー」で確認 → 週サマリーをLINEで共有できます
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <span style={{ ...styles.badge, background: locked ? "#f3f4f6" : "#111827", color: locked ? "#111827" : "white" }}>
+              {locked ? "🔒 保護者モード" : "✍️ 編集可"}
+            </span>
+          </div>
+        </div>
+
+        <div style={styles.card}>
+          <div style={styles.cardHeader}>
+            <div style={{ fontWeight: 700 }}>{fmtJP(selected)}</div>
+            <div style={{ fontSize: 12, opacity: 0.7 }}>日付を変えるとその日の記録に切り替わります</div>
+          </div>
+
+          <div style={styles.row}>
+            <div style={{ flex: 1 }}>
+              <label style={styles.label}>日付</label>
+              <input type="date" value={selected} onChange={(e) => setSelected(e.target.value)} style={styles.input} />
+            </div>
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
+              {!locked ? (
+                <>
+                  <button style={styles.btnOutline} onClick={() => setLocked(true)}>ロック</button>
+                  <button style={styles.btnDanger} onClick={resetDay}>リセット</button>
+                </>
+              ) : (
+                <button style={styles.btnOutline} onClick={shareWeekly}>
+                  {copied ? "コピーしました" : "週サマリー共有"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div style={styles.tabs}>
+            <button style={tabBtn(tab === "player")} onClick={() => setTab("player")}>選手</button>
+            <button style={tabBtn(tab === "parent")} onClick={() => setTab("parent")}>保護者</button>
+            <button style={tabBtn(tab === "month")} onClick={() => setTab("month")}>月間</button>
+          </div>
+
+          {tab === "player" && (
+            <div style={{ marginTop: 12 }}>
+              {locked && (
+                <div style={styles.cardInner}>
+                  <div style={{ fontWeight: 700 }}>🔒 編集ロック中</div>
+                  <div style={{ fontSize: 12, opacity: 0.75, marginTop: 6 }}>
+                    記録を付けるときはPINで解除できます（PIN未設定ならそのまま解除OK）。
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
+                    <input
+                      inputMode="numeric"
+                      placeholder="PIN 4桁"
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
+                      style={{ ...styles.input, width: 140 }}
+                    />
+                    <button style={styles.btn} onClick={tryUnlock}>解除</button>
+                    <span style={{ fontSize: 12, opacity: 0.7 }}>
+                      {pinStored ? "PIN設定済み" : "PIN未設定"}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                {TRAINING.map((t) => (
+                  <div key={t.key} style={styles.block}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+                      <div style={{ fontWeight: 800 }}>{t.title}</div>
+                      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                        <input
+                          type="checkbox"
+                          checked={!!day.training[t.key]}
+                          onChange={() => toggle(t.key)}
+                          disabled={locked}
+                        />
+                        実施
+                      </label>
+                    </div>
+                    <ul style={{ margin: "8px 0 0 18px", color: "#4b5563", fontSize: 13 }}>
+                      {t.items.map((it, i) => <li key={i}>{it}</li>)}
+                    </ul>
+                  </div>
+                ))}
+
+                <div style={styles.block}>
+                  <div style={{ fontWeight: 800 }}>メモ（短くでOK）</div>
+                  <textarea
+                    value={day.memo}
+                    onChange={(e) => !locked && saveDay({ ...day, memo: e.target.value })}
+                    disabled={locked}
+                    placeholder="例：背中丸い→壁ドリル追加。"
+                    style={{ ...styles.textarea, marginTop: 8 }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "parent" && (
+            <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+              <div style={styles.cardInner}>
+                <div style={{ fontWeight: 800 }}>今週の積み上げ（{fmtJP(wStart)}〜{fmtJP(wEnd)}）</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, marginTop: 10 }}>
+                  <div style={styles.stat}><div style={styles.statLabel}>A</div><div style={styles.statVal}>{counts.A}</div></div>
+                  <div style={styles.stat}><div style={styles.statLabel}>B</div><div style={styles.statVal}>{counts.B}</div></div>
+                  <div style={styles.stat}><div style={styles.statLabel}>C</div><div style={styles.statVal}>{counts.C}</div></div>
+                  <div style={styles.stat}><div style={styles.statLabel}>D</div><div style={styles.statVal}>{counts.D}</div></div>
+                  <div style={styles.stat}><div style={styles.statLabel}>P</div><div style={styles.statVal}>{counts.P}</div></div>
+                </div>
+
+                <div style={{ marginTop: 10 }}>
+                  <button style={styles.btnOutline} onClick={shareWeekly}>
+                    {copied ? "コピーしました" : "週サマリー共有（LINEへ）"}
+                  </button>
+                </div>
+              </div>
+
+              <div style={styles.cardInner}>
+                <div style={{ fontWeight: 800 }}>今週の日別（タップで日付へ）</div>
+                <div style={{ marginTop: 10, display: "grid", gap: 8 }}>
+                  {weekDays.map((it) => (
+                    <button
+                      key={it.key}
+                      onClick={() => setSelected(it.key)}
+                      style={{ ...styles.dayRow, textAlign: "left" }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                        <div style={{ fontWeight: 700 }}>{fmtJP(it.key)}</div>
+                        <DayPills day={it.day} />
+                      </div>
+                      {it.day?.memo ? (
+                        <div style={{ marginTop: 6, fontSize: 12, opacity: 0.75 }}>メモ：{it.day.memo}</div>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={styles.cardInner}>
+                <div style={{ fontWeight: 800 }}>PIN設定（保護者推奨）</div>
+                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 6 }}>
+                  PINを設定すると、選手が記録する時に4桁が必要になります。
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
+                  <input
+                    inputMode="numeric"
+                    placeholder="4桁"
+                    value={pinSet}
+                    onChange={(e) => setPinSet(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
+                    style={{ ...styles.input, width: 120 }}
+                  />
+                  <button style={styles.btn} onClick={applyPin}>設定</button>
+                  <span style={{ fontSize: 12, opacity: 0.7 }}>
+                    現在：{getPin() ? "PIN設定済み" : "PIN未設定"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "month" && (
+            <div style={{ marginTop: 12 }}>
+              <div style={styles.monthHead}>
+                <button style={styles.btnOutline} onClick={() => shiftMonth(-1)}>◀</button>
+                <div style={{ fontWeight: 900 }}>{monthLabel(monthCursor.y, monthCursor.m)}</div>
+                <button style={styles.btnOutline} onClick={() => shiftMonth(1)}>▶</button>
+              </div>
+
+              <div style={styles.cardInner}>
+                <div style={styles.weekdays}>
+                  {["月", "火", "水", "木", "金", "土", "日"].map((w) => (
+                    <div key={w} style={{ textAlign: "center", fontSize: 12, opacity: 0.7 }}>{w}</div>
+                  ))}
+                </div>
+
+                <div style={styles.monthGrid}>
+                  {monthWeeks.flat().map((cell) => {
+                    const d = data.days[cell.key] || null;
+                    const t = d?.training || {};
+                    const has = !!(t.A || t.B || t.C || t.D || t.P);
+                    const isSel = cell.key === selected;
+
+                    return (
+                      <button
+                        key={cell.key}
+                        onClick={() => setSelected(cell.key)}
+                        style={{
+                          ...styles.calCell,
+                          opacity: cell.inMonth ? 1 : 0.35,
+                          outline: isSel ? "2px solid #111827" : "none",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <div style={{ fontWeight: 800 }}>{String(Number(cell.key.split("-")[2]))}</div>
+                          <span style={{ width: 8, height: 8, borderRadius: 99, background: has ? "#111827" : "#e5e7eb" }} />
+                        </div>
+                        <div style={{ marginTop: 6 }}>
+                          <DayPills day={d} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ marginTop: 10, fontSize: 12, opacity: 0.75 }}>
+                  ●がある日＝何か実施。A〜Pで内容が分かります。
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ fontSize: 12, opacity: 0.7 }}>
+          ※データは端末内（ブラウザ）に保存されます。URLを変えて開くと別データになる場合があります。
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- styles ----------
+const styles = {
+  page: {
+    minHeight: "100vh",
+    background: "#f7f7fb",
+    color: "#111827",
+    fontFamily:
+      'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Noto Sans", "Apple Color Emoji","Segoe UI Emoji"',
+    padding: 16,
+  },
+  wrap: { maxWidth: 900, margin: "0 auto", display: "grid", gap: 12 },
+  header: {
+    position: "relative",
+    border: "1px solid #e5e7eb",
+    borderRadius: 24,
+    background: "white",
+    overflow: "hidden",
+  },
+  headerText: { position: "absolute", left: 16, bottom: 12, right: 16 },
+  topRow: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 },
+  badge: { padding: "6px 10px", borderRadius: 999, fontSize: 12, fontWeight: 700 },
+  card: { border: "1px solid #e5e7eb", borderRadius: 24, background: "white", padding: 14 },
+  cardHeader: { display: "grid", gap: 4, marginBottom: 10 },
+  row: { display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" },
+  label: { display: "block", fontSize: 12, opacity: 0.75, marginBottom: 6, fontWeight: 700 },
+  input: {
+    width: "100%",
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid #e5e7eb",
+    background: "white",
+    fontSize: 14,
+  },
+  textarea: {
+    width: "100%",
+    minHeight: 84,
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid #e5e7eb",
+    background: "white",
+    fontSize: 14,
+  },
+  btn: {
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid #111827",
+    background: "#111827",
+    color: "white",
+    fontWeight: 800,
+    cursor: "pointer",
+  },
+  btnOutline: {
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid #111827",
+    background: "white",
+    color: "#111827",
+    fontWeight: 800,
+    cursor: "pointer",
+  },
+  btnDanger: {
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid #ef4444",
+    background: "#ef4444",
+    color: "white",
+    fontWeight: 800,
+    cursor: "pointer",
+  },
+  tabs: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 8, marginTop: 12 },
+  cardInner: { border: "1px solid #e5e7eb", borderRadius: 18, padding: 12, background: "#fafafa" },
+  block: { border: "1px solid #e5e7eb", borderRadius: 18, padding: 12, background: "white" },
+  stat: { border: "1px solid #e5e7eb", borderRadius: 16, padding: 10, background: "white", textAlign: "center" },
+  statLabel: { fontSize: 12, opacity: 0.7, fontWeight: 800 },
+  statVal: { fontSize: 22, fontWeight: 900, marginTop: 2 },
+  dayRow: { border: "1px solid #e5e7eb", borderRadius: 18, padding: 12, background: "white", cursor: "pointer" },
+  pill: { padding: "2px 8px", borderRadius: 999, fontSize: 11, fontWeight: 900 },
+  monthHead: { display: "flex", justifyContent: "center", alignItems: "center", gap: 10, marginBottom: 10 },
+  weekdays: { display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 8, marginBottom: 8 },
+  monthGrid: { display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 8 },
+  calCell: {
+    border: "1px solid #e5e7eb",
+    borderRadius: 16,
+    padding: 10,
+    background: "white",
+    cursor: "pointer",
+  },
+};
+
+function tabBtn(active) {
+  return {
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid #e5e7eb",
+    background: active ? "#111827" : "white",
+    color: active ? "white" : "#111827",
+    fontWeight: 900,
+    cursor: "pointer",
+  };
+}
